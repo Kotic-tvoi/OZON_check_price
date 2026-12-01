@@ -34,7 +34,7 @@ The OZON parser always opens a smaller visible Chrome window positioned on the r
 - If there is no cache, or the first catalog request returns HTTP 401/403, the app launches a dedicated persistent Chrome profile at `%LOCALAPPDATA%\\JKeratinPriceParser-Test\\WB-Chrome-Profile` and attaches over CDP. It reads cookies only from that dedicated profile, refreshes the encrypted cache and retries the same API request once.
 - HTTP 429 does not trigger a refresh. A detected WB protection/challenge page stops the process. The optional **Ручной вход в WB** checkbox allows a user to sign in or complete a site-provided check manually and confirm in the app; passwords and SMS codes are not captured.
 - The dedicated browser profile persists between runs to retain the user's WB session. It is separate from the user's everyday Chrome profile. To reset the test session, close the app and remove the dedicated WB profile and encrypted cache under the current Windows user's LocalAppData.
-- A successful browser launch or cookie refresh does not guarantee the catalog endpoint will accept the request. If the single retry is still denied, the app stops with an explicit error.
+- A successful sign-in and presence of `x_wbaas_token` do not guarantee the catalog endpoint will accept the request. The legacy Django parser also sends a separate Bearer authorization header; the current local parser does not yet capture or send that header. If the single retry is still denied, the app stops with an explicit error so the next test can isolate that difference.
 
 
 ## Google Sheets
