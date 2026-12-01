@@ -121,6 +121,7 @@ class PricesApp:
         self.region_entry.pack(fill="x", pady=(5, 3))
         self.manage_destinations_button = ttk.Button(panel, text="Настроить города WB", command=self.manage_wb_destinations)
         self.manage_destinations_button.pack(anchor="w", pady=(0, 3))
+        self.manage_destinations_button.pack_forget()
         self._bind_editing(self.region_entry)
         self.region_note = ttk.Label(panel, text="Для OZON укажите ссылку на ПВЗ.",
                                      style="Note.TLabel")
@@ -184,6 +185,7 @@ class PricesApp:
             self.region_label.configure(text="Ссылка на пункт выдачи (ПВЗ) OZON")
             self.region_note.configure(text="Для OZON укажите ссылку на ПВЗ.")
             self.google_check.configure(state="normal")
+
     def manage_wb_destinations(self):
         if self.busy:
             return
