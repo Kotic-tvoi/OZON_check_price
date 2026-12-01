@@ -18,9 +18,28 @@ from wb_cookie_store import (active_cookie_records, has_required_wb_cookie,
                               bearer_from_wb_cookies)
 from wb_destinations import load_destinations, save_destinations
 from xlsx_export import to_xlsx
+from runtime_paths import app_dir, user_data_dir
+from google_sheets import TABS, normalize as normalize_sheet_rows
 
 
 class SmokeTests(unittest.TestCase):
+    def test_runtime_paths_are_inside_project(self):
+        root = app_dir().resolve()
+        data = user_data_dir().resolve()
+        self.assertEqual(data.parent, root / "user_data")
+        self.assertTrue(data.is_relative_to(root))
+
+    def test_google_sheets_normalization_for_both_markets(self):
+        self.assertEqual(TABS["OZON"], "Проверка цен OZON")
+        self.assertEqual(TABS["WB"], "Проверка цен WB")
+        self.assertEqual(
+            normalize_sheet_rows([
+                {"article": "1234567", "price": 1250},
+                {"article": "7654321", "price": None},
+            ]),
+            {"1234567": 1250, "7654321": None},
+        )
+
     def test_defaults_and_store_names(self):
         self.assertEqual(suggest_store_name("WB", "https://www.wildberries.ru/seller/215484/"), "JKeratin")
         self.assertEqual(suggest_store_name("OZON", "https://www.ozon.ru/seller/jkeratin/"), "JKeratin")
