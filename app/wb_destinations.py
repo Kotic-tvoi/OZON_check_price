@@ -35,7 +35,7 @@ def validate_city_name(value: str) -> str:
 
 def validate_dest_code(value: str) -> str:
     dest = str(value or "").strip()
-    if not re.fullmatch(r"-?\\d{1,12}", dest):
+    if not re.fullmatch(r"-?\d{1,12}", dest):
         raise ValueError("DEST должен быть числовым кодом, например -1257786.")
     return dest
 
