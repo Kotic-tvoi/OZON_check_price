@@ -4,6 +4,8 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
+import tempfile
 import time
 from dataclasses import dataclass
 from typing import Callable
@@ -14,6 +16,7 @@ from config import (DEFAULT_PVZ, DEFAULT_STORE, LOAD_TIMEOUT, IDLE_LIMIT,
                     PVZ_POLL_INTERVAL, PVZ_CLICK_TIMEOUT, PVZ_RETRY_TIMEOUT,
                     STORE_READY_TIMEOUT, STORE_POLL_INTERVAL)
 from core import pvz_url, store_url
+from runtime_paths import user_data_dir
 
 LOG = logging.getLogger('ozon.storefront')
 
@@ -111,23 +114,32 @@ def compact_chrome_geometry() -> tuple[int, int, int, int]:
 def create_driver():
     from selenium import webdriver
     from selenium.webdriver.chrome.options import Options
-    options = Options()
-    width, height, x, y = compact_chrome_geometry()
-    options.add_argument(f'--window-size={width},{height}')
-    options.add_argument(f'--window-position={x},{y}')
-    # Keep Chrome visible; headless mode caused access problems on the test machine.
-    options.add_argument('--disable-blink-features=AutomationControlled')
-    options.add_argument('--no-proxy-server')
-    options.add_argument('--disable-extensions')
-    options.add_experimental_option('prefs', {
-        'profile.managed_default_content_settings.images': 2,
-    })
-    options.page_load_strategy = 'eager'
-    if os.getenv('OZON_CHROME_BINARY'):
-        options.binary_location = os.environ['OZON_CHROME_BINARY']
-    driver = webdriver.Chrome(options=options)
-    driver.set_page_load_timeout(PAGE_LOAD_TIMEOUT)
-    return driver
+    data = user_data_dir()
+    data.mkdir(parents=True, exist_ok=True)
+    profile = tempfile.mkdtemp(prefix="ozon_chrome_", dir=str(data))
+    try:
+        options = Options()
+        width, height, x, y = compact_chrome_geometry()
+        options.add_argument(f'--window-size={width},{height}')
+        options.add_argument(f'--window-position={x},{y}')
+        options.add_argument(f'--user-data-dir={profile}')
+        # Keep Chrome visible; headless mode caused access problems on the test machine.
+        options.add_argument('--disable-blink-features=AutomationControlled')
+        options.add_argument('--no-proxy-server')
+        options.add_argument('--disable-extensions')
+        options.add_experimental_option('prefs', {
+            'profile.managed_default_content_settings.images': 2,
+        })
+        options.page_load_strategy = 'eager'
+        if os.getenv('OZON_CHROME_BINARY'):
+            options.binary_location = os.environ['OZON_CHROME_BINARY']
+        driver = webdriver.Chrome(options=options)
+        driver.set_page_load_timeout(PAGE_LOAD_TIMEOUT)
+        driver._price_checker_profile_dir = profile
+        return driver
+    except Exception:
+        shutil.rmtree(profile, ignore_errors=True)
+        raise
 
 
 def is_blocked(driver) -> bool:
@@ -317,5 +329,10 @@ def collect(store: str = DEFAULT_STORE, pvz: str = DEFAULT_PVZ, *,
             notify(f'OZON ограничил доступ. Повторная попытка {attempt+2}/{max_attempts}')
         finally:
             if driver is not None:
-                driver.quit()
+                profile = getattr(driver, "_price_checker_profile_dir", None)
+                try:
+                    driver.quit()
+                finally:
+                    if profile:
+                        shutil.rmtree(profile, ignore_errors=True)
     raise CatalogError('Сбор не завершён')
