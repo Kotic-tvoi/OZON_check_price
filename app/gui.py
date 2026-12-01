@@ -13,9 +13,10 @@ from urllib.parse import urlparse
 
 from config import DEFAULT_PVZ, DEFAULT_STORE
 from core import pvz_url, store_url
+from wb_destinations import load_destinations, save_destinations, validate_dest_code
 
 WB_STORE = "https://www.wildberries.ru/seller/215484/"
-WB_REGIONS = ("Москва", "Санкт-Петербург", "Казань", "Сыктывкар")
+
 
 
 def suggest_store_name(marketplace: str, url: str) -> str:
@@ -68,8 +69,7 @@ class PricesApp:
         self.market = tk.StringVar(value="OZON")
         self.store = tk.StringVar(value=DEFAULT_STORE)
         self.region = tk.StringVar(value=DEFAULT_PVZ)
-        self.shop_name = tk.StringVar(value="JKeratin")
-        self._auto_store_name = "JKeratin"
+        self.destinations = load_destinations()
         self.save_excel = tk.BooleanVar(value=True)
         self.wb_login_event = None
         # Local-first mode: Google upload is deliberately opt-in.
@@ -113,22 +113,18 @@ class PricesApp:
         self.store_entry = ttk.Entry(panel, textvariable=self.store, font=("Segoe UI", 10))
         self.store_entry.pack(fill="x", pady=(5, 3))
         self._bind_editing(self.store_entry)
-        self.store_entry.bind("<FocusOut>", self._update_store_name)
 
         self.region_label = ttk.Label(panel, text="Ссылка на пункт выдачи (ПВЗ) OZON",
                                       style="Main.TLabel")
         self.region_label.pack(anchor="w", pady=(11, 0))
-        self.region_entry = ttk.Combobox(panel, textvariable=self.region, values=(), font=("Segoe UI", 10))
+        self.region_entry = ttk.Combobox(panel, textvariable=self.region, values=(), state="readonly", font=("Segoe UI", 10))
         self.region_entry.pack(fill="x", pady=(5, 3))
+        self.manage_destinations_button = ttk.Button(panel, text="Настроить города WB", command=self.manage_wb_destinations)
+        self.manage_destinations_button.pack(anchor="w", pady=(0, 3))
         self._bind_editing(self.region_entry)
         self.region_note = ttk.Label(panel, text="Для OZON укажите ссылку на ПВЗ.",
                                      style="Note.TLabel")
         self.region_note.pack(anchor="w", pady=(0, 10))
-
-        ttk.Label(panel, text="Название магазина для файла Excel", style="Main.TLabel").pack(anchor="w")
-        self.shop_entry = ttk.Entry(panel, textvariable=self.shop_name, font=("Segoe UI", 10))
-        self.shop_entry.pack(fill="x", pady=(5, 10))
-        self._bind_editing(self.shop_entry)
 
         ttk.Label(
             panel,
@@ -170,10 +166,9 @@ class PricesApp:
     def on_market_change(self, _event=None):
         if self.market.get() == "WB":
             self.store.set(WB_STORE)
-            self.shop_name.set("JKeratin")
-            self._auto_store_name = "JKeratin"
             self.region.set("Москва")
-            self.region_entry.configure(values=WB_REGIONS)
+            self.region_entry.configure(values=tuple(self.destinations))
+            self.manage_destinations_button.pack(anchor="w", pady=(0, 3))
             self.store_label.configure(text="Ссылка на магазин WB")
             self.region_label.configure(text="Город доставки WB")
             self.region_note.configure(
@@ -184,18 +179,75 @@ class PricesApp:
             self.store.set(DEFAULT_STORE)
             self.region.set(DEFAULT_PVZ)
             self.region_entry.configure(values=())
+            self.manage_destinations_button.pack_forget()
             self.store_label.configure(text="Ссылка на магазин OZON")
             self.region_label.configure(text="Ссылка на пункт выдачи (ПВЗ) OZON")
             self.region_note.configure(text="Для OZON укажите ссылку на ПВЗ.")
             self.google_check.configure(state="normal")
-        self.shop_name.set("JKeratin")
-        self._auto_store_name = "JKeratin"
-
-    def _update_store_name(self, _event=None):
-        suggested = suggest_store_name(self.market.get(), self.store.get())
-        if not self.shop_name.get().strip() or self.shop_name.get() == self._auto_store_name:
-            self.shop_name.set(suggested)
-        self._auto_store_name = suggested
+    def manage_wb_destinations(self):
+        if self.busy:
+            return
+        window = tk.Toplevel(self.root)
+        window.title("Города доставки WB")
+        window.transient(self.root)
+        window.grab_set()
+        window.geometry("430x390")
+        frame = ttk.Frame(window, padding=14)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text="Сохранённые города и DEST", font=("Segoe UI Semibold", 11)).pack(anchor="w")
+        listing = tk.Listbox(frame, height=10, exportselection=False)
+        listing.pack(fill="both", expand=True, pady=8)
+        rows = list(self.destinations.items())
+        def refresh():
+            listing.delete(0, "end")
+            for name, dest in rows:
+                suffix = "  (стандартный)" if name in ("Москва", "Санкт-Петербург", "Казань", "Сыктывкар") else ""
+                listing.insert("end", f"{name} — {dest}{suffix}")
+        refresh()
+        fields = ttk.Frame(frame)
+        fields.pack(fill="x")
+        city_var, dest_var = tk.StringVar(), tk.StringVar()
+        ttk.Label(fields, text="Город").grid(row=0, column=0, sticky="w")
+        ttk.Entry(fields, textvariable=city_var).grid(row=1, column=0, sticky="ew", padx=(0, 8))
+        ttk.Label(fields, text="DEST").grid(row=0, column=1, sticky="w")
+        ttk.Entry(fields, textvariable=dest_var, width=16).grid(row=1, column=1, sticky="ew")
+        fields.columnconfigure(0, weight=1)
+        def add_city():
+            name = city_var.get().strip()
+            try:
+                dest = validate_dest_code(dest_var.get())
+                if not name or len(name) > 60:
+                    raise ValueError("Укажи название города (до 60 символов).")
+                if any(old.casefold() == name.casefold() for old, _ in rows):
+                    raise ValueError("Такой город уже есть в списке.")
+                rows.append((name, dest))
+                city_var.set(""); dest_var.set(""); refresh()
+            except ValueError as exc:
+                messagebox.showerror("Не удалось добавить город", str(exc), parent=window)
+        def remove_city():
+            selected = listing.curselection()
+            if not selected:
+                return
+            index = selected[0]
+            if index < 4:
+                messagebox.showinfo("Стандартный город", "Стандартные города нельзя удалить.", parent=window)
+                return
+            rows.pop(index); refresh()
+        controls = ttk.Frame(frame); controls.pack(fill="x", pady=(8, 0))
+        ttk.Button(controls, text="Добавить", command=add_city).pack(side="left")
+        ttk.Button(controls, text="Удалить выбранный", command=remove_city).pack(side="left", padx=8)
+        def save_close():
+            try:
+                updated = dict(rows)
+                save_destinations(updated)
+                self.destinations = updated
+                self.region_entry.configure(values=tuple(updated))
+                if self.region.get() not in updated:
+                    self.region.set("Москва")
+                window.destroy()
+            except (ValueError, OSError) as exc:
+                messagebox.showerror("Не удалось сохранить", str(exc), parent=window)
+        ttk.Button(frame, text="Сохранить", command=save_close).pack(anchor="e", pady=(12, 0))
 
     @staticmethod
     def _paste_entry(event):
@@ -258,21 +310,17 @@ class PricesApp:
     def start(self):
         if self.busy:
             return
-        self._update_store_name()
         marketplace = self.market.get()
-        shop_name = self.shop_name.get().strip()
-        if not shop_name:
-            messagebox.showerror("Проверьте данные", "Укажите название магазина для файла Excel.")
-            return
+        shop_name = suggest_store_name(marketplace, self.store.get())
         try:
             if marketplace == "OZON":
                 store, region = store_url(self.store.get().strip() or DEFAULT_STORE), pvz_url(
                     self.region.get().strip() or DEFAULT_PVZ)
             else:
-                from wb_scraper import normalize_destination, normalize_store_url, DESTINATIONS
+                from wb_scraper import normalize_destination, normalize_store_url
                 store = normalize_store_url(self.store.get())
                 selected = self.region.get().strip()
-                region = normalize_destination(DESTINATIONS.get(selected, selected))
+                region = normalize_destination(self.destinations.get(selected, selected))
         except ValueError as exc:
             messagebox.showerror("Проверьте данные", str(exc))
             return
@@ -281,7 +329,6 @@ class PricesApp:
         self.status.set("Подготовка...")
         self.write_log(f"Маркетплейс: {marketplace}")
         self.write_log(f"Магазин: {store}")
-        self.write_log(f"Имя для Excel: {shop_name}")
         self.write_log(f"Регион/ПВЗ: {region}")
         thread = threading.Thread(
             target=self.collect_prices,
@@ -305,7 +352,7 @@ class PricesApp:
                 def report_wb(message):
                     self.events.put(("status", message))
                     self.events.put(("log", "[WB] " + message))
-                self.events.put(("status", "Открываем магазин WB в отдельном Chrome..."))
+                self.events.put(("status", "Подключаем профиль Chrome для WB..."))
                 catalog = collect(
                     store, region, progress=report_wb,
                     wait_for_login=self.wait_for_wb_login
