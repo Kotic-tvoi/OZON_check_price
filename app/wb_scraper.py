@@ -81,7 +81,7 @@ def _price_rubles(value):
     if value is None:
         return None
     try:
-        return round(int(value) / 100)
+        return int(value) // 100
     except (TypeError, ValueError, OverflowError):
         return None
 
