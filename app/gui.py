@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import re
 import queue
-import sys
 import threading
 import tkinter as tk
 from datetime import datetime
@@ -14,6 +13,7 @@ from urllib.parse import urlparse
 from config import DEFAULT_PVZ, DEFAULT_STORE
 from core import pvz_url, store_url
 from wb_destinations import load_destinations, save_destinations, validate_dest_code
+from runtime_paths import app_dir, configure_runtime
 
 WB_STORE = "https://www.wildberries.ru/seller/215484/"
 
@@ -38,7 +38,7 @@ def suggest_store_name(marketplace: str, url: str) -> str:
 def export_excel(items: list[dict], marketplace: str, shop_name: str) -> Path:
     from xlsx_export import to_xlsx
 
-    base = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
+    base = app_dir()
     destination = base / "exports"
     destination.mkdir(parents=True, exist_ok=True)
     clean_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", shop_name).strip(" ._")[:70] or "Магазин"
@@ -97,7 +97,7 @@ class PricesApp:
         panel.pack(fill="both", expand=True)
         ttk.Label(panel, text="Проверка цен маркетплейсов",
                   style="Title.TLabel").pack(anchor="w")
-        ttk.Label(panel, text="Сначала соберите данные локально. Выгрузка в Google Таблицу выключена по умолчанию.",
+        ttk.Label(panel, text="Результат можно сохранить в Excel и/или отправить в Google Таблицу.",
                   style="Note.TLabel", wraplength=740).pack(anchor="w", pady=(3, 15))
 
         ttk.Label(panel, text="Маркетплейс", style="Main.TLabel").pack(anchor="w")
@@ -135,7 +135,7 @@ class PricesApp:
         ttk.Checkbutton(panel, text="Сохранить Excel в папку exports",
                         variable=self.save_excel).pack(anchor="w", pady=(2, 3))
         self.google_check = ttk.Checkbutton(
-            panel, text="Отправить результат OZON в Google Таблицу (необязательно)",
+            panel, text="Выгрузить результат в Google Таблицу",
             variable=self.upload_google)
         self.google_check.pack(anchor="w", pady=(2, 10))
 
@@ -156,7 +156,6 @@ class PricesApp:
                                              fg="#27384B", padx=10, pady=9)
         self.log.pack(fill="both", expand=True, pady=(6, 0))
         self.write_log("Выберите маркетплейс и проверьте ссылку магазина и регион.")
-        self.write_log("WB: тестовый режим с отдельным Chrome; получение цен пока не подтверждено.")
         root.after(120, self.consume_events)
 
     def _bind_editing(self, entry):
@@ -174,8 +173,6 @@ class PricesApp:
             self.region_label.configure(text="Город доставки WB")
             self.region_note.configure(
                 text="Выберите сохранённый город. Список можно изменить через «Настроить города WB»; это регион, не конкретный ПВЗ.")
-            self.google_check.configure(state="disabled")
-            self.upload_google.set(False)
         else:
             self.store.set(DEFAULT_STORE)
             self.region.set(DEFAULT_PVZ)
@@ -184,7 +181,6 @@ class PricesApp:
             self.store_label.configure(text="Ссылка на магазин OZON")
             self.region_label.configure(text="Ссылка на пункт выдачи (ПВЗ) OZON")
             self.region_note.configure(text="Для OZON укажите ссылку на ПВЗ.")
-            self.google_check.configure(state="normal")
 
     def manage_wb_destinations(self):
         if self.busy:
@@ -326,6 +322,15 @@ class PricesApp:
         except ValueError as exc:
             messagebox.showerror("Проверьте данные", str(exc))
             return
+        google_connection = None
+        include_google = bool(self.upload_google.get())
+        if include_google:
+            try:
+                from google_sheets import load_connection
+                google_connection = load_connection()
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("Настройка Google Таблицы", str(exc))
+                return
         self.busy = True
         self.start_button.configure(state="disabled")
         self.status.set("Подготовка...")
@@ -335,12 +340,12 @@ class PricesApp:
         thread = threading.Thread(
             target=self.collect_prices,
             args=(marketplace, store, region, bool(self.save_excel.get()),
-                  bool(self.upload_google.get()), shop_name),
+                  include_google, shop_name, google_connection),
             daemon=True,
         )
         thread.start()
 
-    def collect_prices(self, marketplace, store, region, include_excel, include_google, shop_name):
+    def collect_prices(self, marketplace, store, region, include_excel, include_google, shop_name, google_connection):
         try:
             if marketplace == "OZON":
                 from scraper import collect
@@ -364,13 +369,10 @@ class PricesApp:
                 path = export_excel(catalog.items, marketplace, shop_name)
                 self.events.put(("log", f"Excel сохранён: {path}"))
             if include_google:
-                if marketplace != "OZON":
-                    raise ValueError("Выгрузка WB в Google Таблицу будет добавлена после локального теста.")
-                from google_sheets import load_connection, upload_catalog
-                self.events.put(("status", "Отправляем данные OZON в Google Таблицу..."))
-                connection = load_connection()
-                result = upload_catalog(connection, catalog)
-                self.events.put(("log", f"В Google Таблицу записано строк: {result['rows']}."))
+                from google_sheets import upload_catalog
+                self.events.put(("status", f"Отправляем данные {marketplace} в Google Таблицу..."))
+                result = upload_catalog(google_connection, catalog, marketplace)
+                self.events.put(("log", f"Google Таблица: лист «{result['sheet']}», строк: {result['rows']}."))
             self.events.put(("done", f"Готово. Проверено товаров: {len(catalog.items)}."))
         except Exception as exc:
             self.events.put(("error", str(exc)))
@@ -419,12 +421,15 @@ class PricesApp:
 
 
 def main():
-    if "--check-build" in sys.argv:
-        import google.auth
-        import selenium
-        import requests
-        destination = Path(sys.argv[sys.argv.index("--check-build") + 1])
-        destination.write_text("OK", encoding="utf-8")
+    try:
+        configure_runtime()
+    except OSError as exc:
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror("Нет доступа к папке проекта",
+            "Нужны права на создание файлов и папок рядом с программой. "
+            "Проверьте доступ к общему диску.\n\n" + str(exc))
+        root.destroy()
         return
     root = tk.Tk()
     PricesApp(root)
