@@ -11,6 +11,8 @@ import logging
 import os
 import time
 from pathlib import Path
+
+from runtime_paths import user_data_dir
 from ctypes import wintypes
 
 LOG = logging.getLogger("wb.cookies")
@@ -23,12 +25,7 @@ class CookieCacheError(RuntimeError):
 
 
 def cookie_cache_path() -> Path:
-    root = os.environ.get("LOCALAPPDATA")
-    if root:
-        base = Path(root)
-    else:
-        base = Path.home() / "AppData" / "Local"
-    return base / "JKeratinPriceParser-Test" / "wb_cookies.dpapi"
+    return user_data_dir() / "wb_cookies.dpapi"
 
 
 def active_cookie_records(cookies: list[dict], now: float | None = None) -> list[dict]:
