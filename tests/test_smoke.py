@@ -84,6 +84,10 @@ class SmokeTests(unittest.TestCase):
 
     def test_wb_auth_cookie_marker(self):
         self.assertTrue(has_required_wb_cookie([
+            {"name": "x_wbaas_token", "value": "token", "domain": ".wildberries.ru"},
+            {"name": "wbid-sdk-access-token", "value": "access", "domain": ".wildberries.ru"},
+        ]))
+        self.assertFalse(has_required_wb_cookie([
             {"name": "x_wbaas_token", "value": "token", "domain": ".wildberries.ru"}
         ]))
         self.assertFalse(has_required_wb_cookie([
