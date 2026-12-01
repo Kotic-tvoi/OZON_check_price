@@ -173,7 +173,7 @@ class PricesApp:
             self.store_label.configure(text="Ссылка на магазин WB")
             self.region_label.configure(text="Город доставки WB")
             self.region_note.configure(
-                text="Выберите город из списка или введите числовой код dest. Это регион, не конкретный ПВЗ.")
+                text="Выберите сохранённый город. Список можно изменить через «Настроить города WB»; это регион, не конкретный ПВЗ.")
             self.google_check.configure(state="disabled")
             self.upload_google.set(False)
         else:
