@@ -15,12 +15,13 @@ import urllib.request
 import json
 from pathlib import Path
 
+from runtime_paths import user_data_dir
+
 class WBBrowserError(RuntimeError):
     pass
 
 def profile_path() -> Path:
-    root = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-    return root / "JKeratinPriceParser-Test" / "WB-Chrome-Profile"
+    return user_data_dir() / "WB-Chrome-Profile"
 
 def _find_chrome() -> str:
     candidates = [
