@@ -6,6 +6,8 @@ import os
 import re
 from pathlib import Path
 
+from runtime_paths import user_data_dir
+
 DEFAULT_DESTINATIONS = {
     "Москва": "-1257786",
     "Санкт-Петербург": "-1205339",
@@ -19,9 +21,7 @@ class DestinationStoreError(RuntimeError):
 
 
 def destinations_path() -> Path:
-    root = os.environ.get("LOCALAPPDATA")
-    base = Path(root) if root else Path.home() / "AppData" / "Local"
-    return base / "JKeratinPriceParser-Test" / "wb_destinations.json"
+    return user_data_dir() / "wb_destinations.json"
 
 
 def validate_city_name(value: str) -> str:
