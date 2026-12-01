@@ -71,7 +71,6 @@ class PricesApp:
         self.shop_name = tk.StringVar(value="JKeratin")
         self._auto_store_name = "JKeratin"
         self.save_excel = tk.BooleanVar(value=True)
-        self.wb_manual_login = tk.BooleanVar(value=False)
         self.wb_login_event = None
         # Local-first mode: Google upload is deliberately opt-in.
         self.upload_google = tk.BooleanVar(value=False)
@@ -131,11 +130,11 @@ class PricesApp:
         self.shop_entry.pack(fill="x", pady=(5, 10))
         self._bind_editing(self.shop_entry)
 
-        self.wb_login_check = ttk.Checkbutton(
-            panel, text="Ручной вход в WB (при необходимости)",
-            variable=self.wb_manual_login)
-        self.wb_login_check.pack(anchor="w", pady=(1, 4))
-        self.wb_login_check.configure(state="disabled")
+        ttk.Label(
+            panel,
+            text="При обновлении сессии WB потребуется войти в аккаунт в открывшемся Chrome.",
+            style="Note.TLabel", wraplength=740
+        ).pack(anchor="w", pady=(1, 4))
         ttk.Checkbutton(panel, text="Сохранить Excel в папку exports",
                         variable=self.save_excel).pack(anchor="w", pady=(2, 3))
         self.google_check = ttk.Checkbutton(
@@ -179,7 +178,6 @@ class PricesApp:
             self.region_label.configure(text="Город доставки WB")
             self.region_note.configure(
                 text="Выберите город из списка или введите числовой код dest. Это регион, не конкретный ПВЗ.")
-            self.wb_login_check.configure(state="normal")
             self.google_check.configure(state="disabled")
             self.upload_google.set(False)
         else:
@@ -189,8 +187,6 @@ class PricesApp:
             self.store_label.configure(text="Ссылка на магазин OZON")
             self.region_label.configure(text="Ссылка на пункт выдачи (ПВЗ) OZON")
             self.region_note.configure(text="Для OZON укажите ссылку на ПВЗ.")
-            self.wb_login_check.configure(state="disabled")
-            self.wb_manual_login.set(False)
             self.google_check.configure(state="normal")
         self.shop_name.set("JKeratin")
         self._auto_store_name = "JKeratin"
@@ -281,7 +277,6 @@ class PricesApp:
             messagebox.showerror("Проверьте данные", str(exc))
             return
         self.busy = True
-        self.wb_login_check.configure(state="disabled")
         self.start_button.configure(state="disabled")
         self.status.set("Подготовка...")
         self.write_log(f"Маркетплейс: {marketplace}")
@@ -291,12 +286,12 @@ class PricesApp:
         thread = threading.Thread(
             target=self.collect_prices,
             args=(marketplace, store, region, bool(self.save_excel.get()),
-                  bool(self.upload_google.get()), shop_name, bool(self.wb_manual_login.get())),
+                  bool(self.upload_google.get()), shop_name),
             daemon=True,
         )
         thread.start()
 
-    def collect_prices(self, marketplace, store, region, include_excel, include_google, shop_name, manual_login):
+    def collect_prices(self, marketplace, store, region, include_excel, include_google, shop_name):
         try:
             if marketplace == "OZON":
                 from scraper import collect
@@ -313,8 +308,7 @@ class PricesApp:
                 self.events.put(("status", "Открываем магазин WB в отдельном Chrome..."))
                 catalog = collect(
                     store, region, progress=report_wb,
-                    manual_login=manual_login,
-                    wait_for_login=self.wait_for_wb_login if manual_login else None
+                    wait_for_login=self.wait_for_wb_login
                 )
             self.events.put(("log", f"Найдено товаров: {len(catalog.items)}"))
             if include_excel:
@@ -339,7 +333,7 @@ class PricesApp:
                 if kind == "login_wait":
                     self.wb_login_event = data
                     self.continue_login_button.pack(side="left", padx=(8, 0))
-                    self.status.set("Войдите в WB вручную и нажмите «Готово — продолжить»")
+                    self.status.set("Войдите в аккаунт WB в Chrome и нажмите «Готово — продолжить»")
                 elif kind == "login_end":
                     self.wb_login_event = None
                     self.continue_login_button.pack_forget()
@@ -351,7 +345,6 @@ class PricesApp:
                     self.busy = False
                     self.wb_login_event = None
                     self.continue_login_button.pack_forget()
-                    self.wb_login_check.configure(state="normal" if self.market.get() == "WB" else "disabled")
                     self.start_button.configure(state="normal")
                     self.status.set(data)
                     self.write_log(data)
