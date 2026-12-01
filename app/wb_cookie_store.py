@@ -64,6 +64,14 @@ def active_cookie_records(cookies: list[dict], now: float | None = None) -> list
     return result
 
 
+def has_required_wb_cookie(cookies: list[dict]) -> bool:
+    """WB auth refresh in the connected spreadsheet requires x_wbaas_token."""
+    return any(
+        str(cookie.get("name") or "").casefold() == "x_wbaas_token"
+        for cookie in active_cookie_records(cookies)
+    )
+
+
 def _dpapi(data: bytes, *, protect: bool) -> bytes:
     if os.name != "nt":
         raise CookieCacheError("Зашифрованное хранилище cookies доступно только в Windows.")
@@ -132,7 +140,7 @@ def load_cookie_cache() -> dict | None:
         if not isinstance(payload, dict) or payload.get("version") != CACHE_VERSION:
             return None
         cookies = active_cookie_records(payload.get("cookies") or [])
-        if not cookies:
+        if not cookies or not has_required_wb_cookie(cookies):
             return None
         return {
             "cookies": cookies,
@@ -149,6 +157,10 @@ def save_cookie_cache(cookies: list[dict], user_agent: str = "") -> None:
     records = active_cookie_records(cookies)
     if not records:
         raise CookieCacheError("WB не передал cookies для сохранения.")
+    if not has_required_wb_cookie(records):
+        raise CookieCacheError(
+            "В cookies нет x_wbaas_token. Проверьте, что вход в аккаунт WB завершён."
+        )
     payload = json.dumps({
         "version": CACHE_VERSION,
         "saved_at": time.time(),
