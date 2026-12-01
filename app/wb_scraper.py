@@ -16,11 +16,17 @@ import requests
 
 from wb_cookie_store import (load_cookie_cache, save_cookie_cache,
                               active_cookie_records, has_required_wb_cookie,
-                              CookieCacheError)
+                              bearer_from_wb_cookies, CookieCacheError)
 from wb_browser import WBBrowserSession, WBBrowserError
 
 LOG = logging.getLogger("wb.catalog")
 CATALOG_URL = "https://www.wildberries.ru/__internal/catalog/sellers/v4/catalog"
+LEGACY_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/148.0.0.0 Safari/537.36"
+)
+LEGACY_DEVICE_ID = "site_d95be25189e34823b7a6f57b3c6acea4"
 DEFAULT_DEST = "-1257786"
 MAX_PAGES = 100
 REQUEST_TIMEOUT = 20
@@ -162,8 +168,11 @@ def refresh_browser_session(session: requests.Session, store: str,
                 )
             save_cookie_cache(cookies, user_agent)
             _apply_cookies(session, cookies)
-            if user_agent:
-                session.headers["User-Agent"] = user_agent
+            bearer = bearer_from_wb_cookies(cookies)
+            if not bearer:
+                raise WBAccessError("После обновления cookies отсутствует Bearer-токен WB.")
+            session.headers["Authorization"] = f"Bearer {bearer}"
+            session.headers["User-Agent"] = LEGACY_USER_AGENT
             if progress:
                 progress(
                     f"Получено cookies WB: {count}; x_wbaas_token присутствует. "
@@ -190,10 +199,21 @@ def collect(store: str, destination: str = DEFAULT_DEST, *,
         raise ValueError(f"Число страниц должно быть от 1 до {MAX_PAGES}.")
     seller_id = re.search(r"/seller/(\d+)/", store).group(1)
     session = requests.Session()
+    # Match the known-working Django ParseWB request headers.
     session.headers.update({
-        "Accept": "application/json, text/plain, */*",
-        "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.7",
-        "Referer": store,
+        "Accept": "*/*",
+        "Accept-Language": "ru-RU,ru;q=0.9,en-GB;q=0.8,en;q=0.7,en-US;q=0.6",
+        "Referer": f"https://www.wildberries.ru/seller/{seller_id}",
+        "User-Agent": LEGACY_USER_AGENT,
+        "X-Requested-With": "XMLHttpRequest",
+        "X-SPA-Version": "14.12.7",
+        "Sec-CH-UA": '"Chromium";v="148", "Google Chrome";v="148", "Not/A)Brand";v="99"',
+        "Sec-CH-UA-Mobile": "?0",
+        "Sec-CH-UA-Platform": '"Windows"',
+        "Sec-Fetch-Dest": "empty",
+        "Sec-Fetch-Mode": "cors",
+        "Sec-Fetch-Site": "same-origin",
+        "DeviceID": LEGACY_DEVICE_ID,
     })
     started = time.monotonic()
     seen: dict[str, dict] = {}
@@ -202,8 +222,9 @@ def collect(store: str, destination: str = DEFAULT_DEST, *,
     def request_page(page: int):
         params = {
             "ab_testing": "false", "appType": "64", "curr": "rub",
-            "dest": destination, "hide_dtype": "15",
-            "hide_vflags": "4294967296", "lang": "ru", "page": page,
+            "dest": destination, "fbrand": "279103",
+            "hide_dtype": "15", "hide_vflags": "4294967296",
+            "lang": "ru", "mdg": "107", "page": page,
             "sort": "popular", "spp": "30", "supplier": seller_id,
             "uclusters": "3",
         }
@@ -218,8 +239,11 @@ def collect(store: str, destination: str = DEFAULT_DEST, *,
         cached = load_cookie_cache()
         if cached:
             count = _apply_cookies(session, cached["cookies"])
-            if cached.get("user_agent"):
-                session.headers["User-Agent"] = cached["user_agent"]
+            bearer = bearer_from_wb_cookies(cached["cookies"])
+            if not bearer:
+                raise WBAccessError("В сохранённых cookies отсутствует Bearer-токен WB.")
+            session.headers["Authorization"] = f"Bearer {bearer}"
+            session.headers["User-Agent"] = LEGACY_USER_AGENT
             if progress:
                 progress(f"Используем сохранённые cookies WB ({count} шт.).")
         else:
