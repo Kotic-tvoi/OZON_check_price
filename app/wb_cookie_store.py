@@ -64,12 +64,21 @@ def active_cookie_records(cookies: list[dict], now: float | None = None) -> list
     return result
 
 
+def bearer_from_wb_cookies(cookies: list[dict]) -> str:
+    """The legacy WB request uses wbid-sdk-access-token as its Bearer value."""
+    for cookie in active_cookie_records(cookies):
+        if str(cookie.get("name") or "").casefold() == "wbid-sdk-access-token":
+            return str(cookie.get("value") or "").strip()
+    return ""
+
+
 def has_required_wb_cookie(cookies: list[dict]) -> bool:
-    """WB auth refresh in the connected spreadsheet requires x_wbaas_token."""
-    return any(
-        str(cookie.get("name") or "").casefold() == "x_wbaas_token"
+    """Require both the WBAS token and the access token used by Authorization."""
+    names = {
+        str(cookie.get("name") or "").casefold()
         for cookie in active_cookie_records(cookies)
-    )
+    }
+    return {"x_wbaas_token", "wbid-sdk-access-token"}.issubset(names)
 
 
 def _dpapi(data: bytes, *, protect: bool) -> bytes:
@@ -159,7 +168,7 @@ def save_cookie_cache(cookies: list[dict], user_agent: str = "") -> None:
         raise CookieCacheError("WB не передал cookies для сохранения.")
     if not has_required_wb_cookie(records):
         raise CookieCacheError(
-            "В cookies нет x_wbaas_token. Проверьте, что вход в аккаунт WB завершён."
+            "В cookies отсутствует x_wbaas_token или wbid-sdk-access-token. Проверьте авторизованную сессию WB."
         )
     payload = json.dumps({
         "version": CACHE_VERSION,
