@@ -124,6 +124,18 @@ class WBBrowserSession:
     def __exit__(self, exc_type, exc, tb):
         self._terminate()
 
+    def return_to_store(self):
+        """Reload the seller page after the user has completed sign-in."""
+        if self.driver is None:
+            raise WBBrowserError("Браузер WB не подключён.")
+        from selenium.webdriver.support.ui import WebDriverWait
+        self.driver.get(self.store_url)
+        WebDriverWait(self.driver, 30, poll_frequency=0.25).until(
+            lambda browser: browser.execute_script(
+                "return document.readyState === 'complete' || document.readyState === 'interactive'"
+            ) and browser.execute_script("return !!document.body")
+        )
+
     def cookies(self) -> list[dict]:
         if self.driver is None:
             return []
