@@ -14,7 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 from gui import suggest_store_name
 from wb_scraper import normalize_destination, normalize_store_url, _read_products
-from wb_cookie_store import active_cookie_records, has_required_wb_cookie
+from wb_cookie_store import (active_cookie_records, has_required_wb_cookie,
+                              bearer_from_wb_cookies)
 from wb_destinations import load_destinations, save_destinations
 from xlsx_export import to_xlsx
 
@@ -53,6 +54,14 @@ class SmokeTests(unittest.TestCase):
         ], now=100)
         self.assertEqual([row["name"] for row in rows], ["good"])
         self.assertEqual(rows[0]["value"], "secret")
+
+    def test_wb_bearer_is_read_from_access_token_cookie(self):
+        cookies = [
+            {"name": "x_wbaas_token", "value": "wbaas-placeholder", "domain": ".wildberries.ru"},
+            {"name": "wbid-sdk-access-token", "value": "bearer-placeholder", "domain": ".wildberries.ru"},
+        ]
+        self.assertEqual(bearer_from_wb_cookies(cookies), "bearer-placeholder")
+        self.assertTrue(has_required_wb_cookie(cookies))
 
     def test_wb_auth_cookie_marker(self):
         self.assertTrue(has_required_wb_cookie([
