@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from gui import suggest_store_name
 from wb_scraper import normalize_destination, normalize_store_url, _read_products
 from wb_cookie_store import active_cookie_records, has_required_wb_cookie
+from wb_destinations import load_destinations, save_destinations
 from xlsx_export import to_xlsx
 
 
@@ -60,6 +61,18 @@ class SmokeTests(unittest.TestCase):
         self.assertFalse(has_required_wb_cookie([
             {"name": "session", "value": "anonymous", "domain": ".wildberries.ru"}
         ]))
+
+    def test_wb_destination_storage(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "wb_destinations.json"
+            initial = load_destinations(path)
+            self.assertEqual(initial["Москва"], "-1257786")
+            initial["Тестовый город"] = "123456"
+            save_destinations(initial, path)
+            loaded = load_destinations(path)
+            self.assertEqual(loaded["Тестовый город"], "123456")
+            self.assertEqual(loaded["Казань"], "-2133462")
 
     def test_excel_can_be_parsed(self):
         binary = to_xlsx([{"article": "1234567", "price": 1250}], sheet_name="Цены WB")
