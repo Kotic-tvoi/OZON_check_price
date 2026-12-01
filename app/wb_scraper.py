@@ -15,7 +15,8 @@ from urllib.parse import urlparse
 import requests
 
 from wb_cookie_store import (load_cookie_cache, save_cookie_cache,
-                              active_cookie_records, CookieCacheError)
+                              active_cookie_records, has_required_wb_cookie,
+                              CookieCacheError)
 from wb_browser import WBBrowserSession, WBBrowserError
 
 LOG = logging.getLogger("wb.catalog")
@@ -117,7 +118,6 @@ def _apply_cookies(session: requests.Session, cookies: list[dict]) -> int:
 
 def refresh_browser_session(session: requests.Session, store: str,
                             progress: Callable[[str], None] | None = None,
-                            manual_login: bool = False,
                             wait_for_login: Callable[[], bool] | None = None) -> None:
     """Refresh WB cookies in a dedicated persistent Chrome profile via CDP."""
     if progress:
@@ -133,14 +133,17 @@ def refresh_browser_session(session: requests.Session, store: str,
                     or "новая попытка через" in text
                 )
 
-            if manual_login:
-                if wait_for_login is None:
-                    raise WBAccessError("Для ручного входа не настроено подтверждение в приложении.")
-                if progress:
-                    progress("При необходимости войдите в WB или завершите штатную проверку в Chrome, затем нажмите «Готово — продолжить».")
-                if not wait_for_login():
-                    raise WBAccessError("Ожидание ручного входа в WB завершилось по тайм-ауту.")
-                page_text = browser.page_text()
+            if wait_for_login is None:
+                raise WBAccessError("Не настроено подтверждение ручного входа в WB.")
+            if progress:
+                progress("Войдите в свой аккаунт WB в открывшемся Chrome, затем нажмите «Готово — продолжить».")
+            if not wait_for_login():
+                raise WBAccessError("Ожидание входа в WB завершилось по тайм-ауту.")
+
+            # Reopen the seller page in the same profile after login, then read
+            # cookies from this authenticated browser context.
+            browser.return_to_store()
+            page_text = browser.page_text()
             if is_challenge(page_text):
                 raise WBAccessError(
                     "WB продолжает показывать защитную страницу «Подозрительная активность». "
@@ -152,12 +155,20 @@ def refresh_browser_session(session: requests.Session, store: str,
             count = len(active_cookie_records(cookies))
             if count == 0:
                 raise WBAccessError("Chrome не получил cookies домена Wildberries.")
+            if not has_required_wb_cookie(cookies):
+                raise WBAccessError(
+                    "После входа WB не выдал обязательный cookie x_wbaas_token. "
+                    "Проверьте, что вы действительно вошли в аккаунт, затем повторите попытку."
+                )
             save_cookie_cache(cookies, user_agent)
             _apply_cookies(session, cookies)
             if user_agent:
                 session.headers["User-Agent"] = user_agent
             if progress:
-                progress(f"Cookies WB обновлены и сохранены в защищённом профиле Windows ({count} шт.).")
+                progress(
+                    f"Получено cookies WB: {count}; x_wbaas_token присутствует. "
+                    "Сессия сохранена в зашифрованном виде."
+                )
     except WBAccessError:
         raise
     except (WBBrowserError, CookieCacheError) as exc:
@@ -172,7 +183,6 @@ def refresh_browser_session(session: requests.Session, store: str,
 def collect(store: str, destination: str = DEFAULT_DEST, *,
             max_pages: int = MAX_PAGES, timeout: int = REQUEST_TIMEOUT,
             progress: Callable[[str], None] | None = None,
-            manual_login: bool = False,
             wait_for_login: Callable[[], bool] | None = None) -> WBCatalog:
     store = normalize_store_url(store)
     destination = normalize_destination(destination)
@@ -216,7 +226,7 @@ def collect(store: str, destination: str = DEFAULT_DEST, *,
             if progress:
                 progress("Сохранённых cookies WB пока нет. Обновляем сессию через Chrome...")
             refresh_browser_session(
-                session, store, progress, manual_login, wait_for_login
+                session, store, progress, wait_for_login
             )
             refreshed = True
 
@@ -228,7 +238,7 @@ def collect(store: str, destination: str = DEFAULT_DEST, *,
                     progress(f"WB вернул HTTP {response.status_code}. Обновляем cookies и повторяем запрос один раз...")
                 session.cookies.clear()
                 refresh_browser_session(
-                    session, store, progress, manual_login, wait_for_login
+                    session, store, progress, wait_for_login
                 )
                 refreshed = True
                 response = request_page(page)
