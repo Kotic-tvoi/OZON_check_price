@@ -353,7 +353,6 @@ class PricesApp:
                     self.busy = False
                     self.wb_login_event = None
                     self.continue_login_button.pack_forget()
-                    self.wb_login_check.configure(state="normal" if self.market.get() == "WB" else "disabled")
                     self.start_button.configure(state="normal")
                     self.status.set("Ошибка")
                     self.write_log("Ошибка: " + data)
