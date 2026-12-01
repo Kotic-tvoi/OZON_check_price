@@ -29,12 +29,12 @@ The OZON parser always opens a smaller visible Chrome window positioned on the r
 
 ## WB browser and cookie lifecycle
 
-- The original catalog endpoint, destination parameters, pagination, price parsing and Excel output remain unchanged.
+- The local WB request is aligned with the proven Django `ParseWB` implementation: same `/v4/catalog` endpoint, request parameters (`fbrand=279103`, `mdg=107`, etc.), request headers, and ruble conversion from kopecks.
 - The parser first uses the encrypted cookie cache at `%LOCALAPPDATA%\\JKeratinPriceParser-Test\\wb_cookies.dpapi`. Windows DPAPI protects cookie values for the current Windows user; cookies are not written to the project folder or logs.
-- If there is no cache, or the first catalog request returns HTTP 401/403, the app launches a dedicated persistent Chrome profile at `%LOCALAPPDATA%\\JKeratinPriceParser-Test\\WB-Chrome-Profile` and attaches over CDP. It reads cookies only from that dedicated profile, refreshes the encrypted cache and retries the same API request once.
-- HTTP 429 does not trigger a refresh. A detected WB protection/challenge page stops the process. The optional **Ручной вход в WB** checkbox allows a user to sign in or complete a site-provided check manually and confirm in the app; passwords and SMS codes are not captured.
+- If there is no cache, or the first catalog request returns HTTP 401/403, the app launches a dedicated persistent Chrome profile at `%LOCALAPPDATA%\\JKeratinPriceParser-Test\\WB-Chrome-Profile` and attaches over CDP. It reads WB cookies from that profile and refreshes the encrypted cache. The `wbid-sdk-access-token` cookie is also used as the `Authorization: Bearer` header, matching the legacy Django parser. The request is retried once.
+- The cache is accepted only when both `x_wbaas_token` and `wbid-sdk-access-token` are present. Cookie values are not written to logs. HTTP 429 does not trigger a refresh. A detected WB protection/challenge page stops the process. If WB asks for SMS verification, the user completes it manually in the dedicated browser; passwords and SMS codes are not captured.
 - The dedicated browser profile persists between runs to retain the user's WB session. It is separate from the user's everyday Chrome profile. To reset the test session, close the app and remove the dedicated WB profile and encrypted cache under the current Windows user's LocalAppData.
-- A successful sign-in and presence of `x_wbaas_token` do not guarantee the catalog endpoint will accept the request. The legacy Django parser also sends a separate Bearer authorization header; the current local parser does not yet capture or send that header. If the single retry is still denied, the app stops with an explicit error so the next test can isolate that difference.
+- A valid-looking cookie cache does not guarantee that WB will accept the request. If the single retry is still denied, the app stops with an explicit error. The normal-user test on Windows is still required; this change has not been validated against a live WB session in this environment.
 
 
 ## Google Sheets
