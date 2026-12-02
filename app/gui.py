@@ -1,51 +1,64 @@
-"""OzonPrices Windows GUI: a single manual run, then upload to Google Sheets.
-
-All URLs are entered here. Blank values mean the default store and Moscow PVZ.
-No background agent, spreadsheet checkbox, Apps Script, or local HTTP server.
-"""
+"""Combined local Ozon and Wildberries price-checking app."""
 from __future__ import annotations
 
-import logging
+import re
 import queue
-import sys
 import threading
 import tkinter as tk
+from datetime import datetime
 from pathlib import Path
 from tkinter import messagebox, scrolledtext, ttk
+from urllib.parse import urlparse
 
 from config import DEFAULT_PVZ, DEFAULT_STORE
 from core import pvz_url, store_url
+from wb_destinations import load_destinations, save_destinations, validate_dest_code
+from runtime_paths import app_dir, configure_runtime
+
+WB_STORE = "https://www.wildberries.ru/seller/215484/"
 
 
-def resolved_urls(store_input: str, pvz_input: str) -> tuple[str, str]:
-    return store_url(store_input.strip() or DEFAULT_STORE), pvz_url(pvz_input.strip() or DEFAULT_PVZ)
+
+def suggest_store_name(marketplace: str, url: str) -> str:
+    """Best-effort default; a user may override it for another store."""
+    path = urlparse(url.strip()).path
+    if marketplace == "WB":
+        match = re.fullmatch(r"/seller/(\d+)/?", path)
+        if match:
+            return "JKeratin" if match.group(1) == "215484" else f"seller_{match.group(1)}"
+    else:
+        if path.rstrip("/") in ("/seller/jkeratin",):
+            return "JKeratin"
+        match = re.match(r"/seller/([^/]+)", path)
+        if match:
+            return match.group(1)
+    return "Магазин"
 
 
-def export_excel(items: list[dict], complete: bool) -> Path:
-    from datetime import datetime
-
-    from google_sheets import folder
+def export_excel(items: list[dict], marketplace: str, shop_name: str) -> Path:
     from xlsx_export import to_xlsx
 
-    destination = folder() / "exports"
+    base = app_dir()
+    destination = base / "exports"
     destination.mkdir(parents=True, exist_ok=True)
-    suffix = ""
-    name = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    path = destination / f"ozon_{name}{suffix}.xlsx"
-    path.write_bytes(to_xlsx(items))
-    return path
-
-
-class UiLogHandler(logging.Handler):
-    def __init__(self, messages):
-        super().__init__()
-        self.messages = messages
-
-    def emit(self, record):
+    clean_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", shop_name).strip(" ._")[:70] or "Магазин"
+    stamp = datetime.now().strftime("%d-%m-%Y_%H-%M")
+    payload = to_xlsx(items, sheet_name=f"Цены {marketplace}")
+    # Exclusive creation avoids accidental replacement, even in the same minute.
+    for number in range(1, 1000):
+        suffix = "" if number == 1 else f"_{number}"
+        path = destination / f"{marketplace}_{clean_name}_{stamp}{suffix}.xlsx"
         try:
-            self.messages.put(("log", self.format(record)))
-        except Exception:
-            self.handleError(record)
+            with path.open("xb") as output:
+                output.write(payload)
+            return path
+        except FileExistsError:
+            continue
+        except OSError:
+            if path.exists():
+                path.unlink(missing_ok=True)
+            raise
+    raise OSError("Не удалось выбрать уникальное имя для файла Excel.")
 
 
 class PricesApp:
@@ -53,13 +66,19 @@ class PricesApp:
         self.root = root
         self.events = queue.Queue()
         self.busy = False
-        self.store = tk.StringVar()
-        self.pvz = tk.StringVar()
+        self.market = tk.StringVar(value="OZON")
+        self.store = tk.StringVar(value=DEFAULT_STORE)
+        self.region = tk.StringVar(value=DEFAULT_PVZ)
+        self.destinations = load_destinations()
         self.save_excel = tk.BooleanVar(value=True)
+        self.wb_login_event = None
+        # Local-first mode: Google upload is deliberately opt-in.
+        self.upload_google = tk.BooleanVar(value=False)
         self.status = tk.StringVar(value="Готово к проверке")
-        root.title("OzonPrices — проверка конечных цен")
-        root.geometry("780x610")
-        root.minsize(700, 535)
+
+        root.title("Проверка цен OZON и WB")
+        root.geometry("800x650")
+        root.minsize(720, 585)
         root.configure(bg="#F5F7FB")
         root.protocol("WM_DELETE_WINDOW", self.close)
 
@@ -76,49 +95,165 @@ class PricesApp:
 
         panel = ttk.Frame(root, style="Main.TFrame", padding=22)
         panel.pack(fill="both", expand=True)
-        ttk.Label(panel, text="Проверка цен Ozon", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(panel, text="Откроется Chrome, затем цены автоматически появятся в Google Таблице.",
-                  style="Note.TLabel").pack(anchor="w", pady=(3, 17))
+        ttk.Label(panel, text="Проверка цен маркетплейсов",
+                  style="Title.TLabel").pack(anchor="w")
+        ttk.Label(panel, text="Результат можно сохранить в Excel и/или отправить в Google Таблицу.",
+                  style="Note.TLabel", wraplength=740).pack(anchor="w", pady=(3, 15))
 
-        self.add_input(panel, "Ссылка на магазин Ozon", self.store, DEFAULT_STORE)
-        self.add_input(panel, "Ссылка на пункт выдачи (ПВЗ)", self.pvz, DEFAULT_PVZ)
+        ttk.Label(panel, text="Маркетплейс", style="Main.TLabel").pack(anchor="w")
+        self.market_choice = ttk.Combobox(panel, textvariable=self.market,
+                                          values=("OZON", "WB"),
+                                          state="readonly", font=("Segoe UI", 10))
+        self.market_choice.pack(fill="x", pady=(5, 13))
+        self.market_choice.bind("<<ComboboxSelected>>", self.on_market_change)
 
-        ttk.Checkbutton(panel, text="Сохранить Excel на компьютере (рекомендуется)",
-                        variable=self.save_excel).pack(anchor="w", pady=(7, 12))
+        self.store_label = ttk.Label(panel, text="Ссылка на магазин OZON",
+                                     style="Main.TLabel")
+        self.store_label.pack(anchor="w")
+        self.store_entry = ttk.Entry(panel, textvariable=self.store, font=("Segoe UI", 10))
+        self.store_entry.pack(fill="x", pady=(5, 3))
+        self._bind_editing(self.store_entry)
+
+        self.region_label = ttk.Label(panel, text="Ссылка на пункт выдачи (ПВЗ) OZON",
+                                      style="Main.TLabel")
+        self.region_label.pack(anchor="w", pady=(11, 0))
+        self.region_entry = ttk.Combobox(panel, textvariable=self.region, values=(), state="readonly", font=("Segoe UI", 10))
+        self.region_entry.pack(fill="x", pady=(5, 3))
+        self.manage_destinations_button = ttk.Button(panel, text="Настроить города WB", command=self.manage_wb_destinations)
+        self.manage_destinations_button.pack(anchor="w", pady=(0, 3))
+        self.manage_destinations_button.pack_forget()
+        self._bind_editing(self.region_entry)
+        self.region_note = ttk.Label(panel, text="Для OZON укажите ссылку на ПВЗ.",
+                                     style="Note.TLabel")
+        self.region_note.pack(anchor="w", pady=(0, 10))
+
+        ttk.Label(
+            panel,
+            text="При обновлении сессии WB потребуется войти в аккаунт в открывшемся Chrome.",
+            style="Note.TLabel", wraplength=740
+        ).pack(anchor="w", pady=(1, 4))
+        ttk.Checkbutton(panel, text="Сохранить Excel в папку exports",
+                        variable=self.save_excel).pack(anchor="w", pady=(2, 3))
+        self.google_check = ttk.Checkbutton(
+            panel, text="Выгрузить результат в Google Таблицу",
+            variable=self.upload_google)
+        self.google_check.pack(anchor="w", pady=(2, 10))
 
         actions = ttk.Frame(panel, style="Main.TFrame")
         actions.pack(fill="x", pady=(0, 12))
-        self.start_button = ttk.Button(actions, text="Проверить цены и отправить",
+        self.start_button = ttk.Button(actions, text="Проверить цены",
                                        style="Run.TButton", command=self.start)
         self.start_button.pack(side="left")
+        self.continue_login_button = ttk.Button(
+            actions, text="Готово — продолжить", command=self.confirm_wb_login)
+        # Show this only while the WB browser is waiting for the user's action.
         ttk.Label(actions, textvariable=self.status, style="Main.TLabel",
-                  wraplength=370).pack(side="left", padx=(18, 0))
+                  wraplength=390).pack(side="left", padx=(18, 0))
         ttk.Label(panel, text="Ход проверки", style="Main.TLabel").pack(anchor="w")
         self.log = scrolledtext.ScrolledText(panel, height=12, font=("Consolas", 9),
                                              wrap="word", state="disabled",
                                              relief="flat", bg="#FFFFFF",
                                              fg="#27384B", padx=10, pady=9)
         self.log.pack(fill="both", expand=True, pady=(6, 0))
-        self.write_log("Пустые поля используют магазин JKeratin и московский ПВЗ.")
-        self.write_log("Для начала нажмите «Проверить цены и отправить».")
+        self.write_log("Выберите маркетплейс и проверьте ссылку магазина и регион.")
         root.after(120, self.consume_events)
 
-    def add_input(self, parent, label, variable, example):
-        ttk.Label(parent, text=label, style="Main.TLabel").pack(anchor="w")
-        entry = ttk.Entry(parent, textvariable=variable, font=("Segoe UI", 10))
-        entry.pack(fill="x", pady=(5, 3))
+    def _bind_editing(self, entry):
         entry.bind("<Control-KeyPress>", self._control_shortcut)
         entry.bind("<Shift-Insert>", self._paste_entry)
         entry.bind("<Button-3>", self._show_edit_menu)
-        ttk.Label(parent, text=f"По умолчанию: {example}",
-                  style="Note.TLabel").pack(anchor="w", pady=(0, 14))
+
+    def on_market_change(self, _event=None):
+        if self.market.get() == "WB":
+            self.store.set(WB_STORE)
+            self.region.set("Москва")
+            self.region_entry.configure(values=tuple(self.destinations))
+            self.manage_destinations_button.pack(anchor="w", pady=(0, 3))
+            self.store_label.configure(text="Ссылка на магазин WB")
+            self.region_label.configure(text="Город доставки WB")
+            self.region_note.configure(
+                text="Выберите сохранённый город. Список можно изменить через «Настроить города WB»; это регион, не конкретный ПВЗ.")
+        else:
+            self.store.set(DEFAULT_STORE)
+            self.region.set(DEFAULT_PVZ)
+            self.region_entry.configure(values=())
+            self.manage_destinations_button.pack_forget()
+            self.store_label.configure(text="Ссылка на магазин OZON")
+            self.region_label.configure(text="Ссылка на пункт выдачи (ПВЗ) OZON")
+            self.region_note.configure(text="Для OZON укажите ссылку на ПВЗ.")
+
+    def manage_wb_destinations(self):
+        if self.busy:
+            return
+        window = tk.Toplevel(self.root)
+        window.title("Города доставки WB")
+        window.transient(self.root)
+        window.grab_set()
+        window.geometry("430x390")
+        frame = ttk.Frame(window, padding=14)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text="Сохранённые города и DEST", font=("Segoe UI Semibold", 11)).pack(anchor="w")
+        listing = tk.Listbox(frame, height=10, exportselection=False)
+        listing.pack(fill="both", expand=True, pady=8)
+        rows = list(self.destinations.items())
+        def refresh():
+            listing.delete(0, "end")
+            for name, dest in rows:
+                suffix = "  (стандартный)" if name in ("Москва", "Санкт-Петербург", "Казань", "Сыктывкар") else ""
+                listing.insert("end", f"{name} — {dest}{suffix}")
+        refresh()
+        fields = ttk.Frame(frame)
+        fields.pack(fill="x")
+        city_var, dest_var = tk.StringVar(), tk.StringVar()
+        ttk.Label(fields, text="Город").grid(row=0, column=0, sticky="w")
+        ttk.Entry(fields, textvariable=city_var).grid(row=1, column=0, sticky="ew", padx=(0, 8))
+        ttk.Label(fields, text="DEST").grid(row=0, column=1, sticky="w")
+        ttk.Entry(fields, textvariable=dest_var, width=16).grid(row=1, column=1, sticky="ew")
+        fields.columnconfigure(0, weight=1)
+        def add_city():
+            name = city_var.get().strip()
+            try:
+                dest = validate_dest_code(dest_var.get())
+                if not name or len(name) > 60:
+                    raise ValueError("Укажи название города (до 60 символов).")
+                if any(old.casefold() == name.casefold() for old, _ in rows):
+                    raise ValueError("Такой город уже есть в списке.")
+                rows.append((name, dest))
+                city_var.set(""); dest_var.set(""); refresh()
+            except ValueError as exc:
+                messagebox.showerror("Не удалось добавить город", str(exc), parent=window)
+        def remove_city():
+            selected = listing.curselection()
+            if not selected:
+                return
+            index = selected[0]
+            if index < 4:
+                messagebox.showinfo("Стандартный город", "Стандартные города нельзя удалить.", parent=window)
+                return
+            rows.pop(index); refresh()
+        controls = ttk.Frame(frame); controls.pack(fill="x", pady=(8, 0))
+        ttk.Button(controls, text="Добавить", command=add_city).pack(side="left")
+        ttk.Button(controls, text="Удалить выбранный", command=remove_city).pack(side="left", padx=8)
+        def save_close():
+            try:
+                updated = dict(rows)
+                save_destinations(updated)
+                self.destinations = updated
+                self.region_entry.configure(values=tuple(updated))
+                if self.region.get() not in updated:
+                    self.region.set("Москва")
+                window.destroy()
+            except (ValueError, OSError) as exc:
+                messagebox.showerror("Не удалось сохранить", str(exc), parent=window)
+        ttk.Button(frame, text="Сохранить", command=save_close).pack(anchor="e", pady=(12, 0))
 
     @staticmethod
     def _paste_entry(event):
         widget = event.widget
         try:
             value = widget.clipboard_get()
-            widget.delete("sel.first", "sel.last") if widget.selection_present() else None
+            if widget.selection_present():
+                widget.delete("sel.first", "sel.last")
             widget.insert("insert", value)
         except tk.TclError:
             pass
@@ -128,22 +263,20 @@ class PricesApp:
     def _control_shortcut(event):
         widget = event.widget
         key = event.keycode
-        if key == 86:  # V (layout-independent Windows keycode)
+        if key == 86:
             return PricesApp._paste_entry(event)
-        if key == 65:  # A
+        if key == 65:
             widget.select_range(0, "end")
             widget.icursor("end")
             return "break"
-        if key == 67:  # C
-            if widget.selection_present():
-                widget.clipboard_clear()
-                widget.clipboard_append(widget.selection_get())
+        if key == 67 and widget.selection_present():
+            widget.clipboard_clear()
+            widget.clipboard_append(widget.selection_get())
             return "break"
-        if key == 88:  # X
-            if widget.selection_present():
-                widget.clipboard_clear()
-                widget.clipboard_append(widget.selection_get())
-                widget.delete("sel.first", "sel.last")
+        if key == 88 and widget.selection_present():
+            widget.clipboard_clear()
+            widget.clipboard_append(widget.selection_get())
+            widget.delete("sel.first", "sel.last")
             return "break"
 
     def _show_edit_menu(self, event):
@@ -160,51 +293,87 @@ class PricesApp:
         self.log.see("end")
         self.log.configure(state="disabled")
 
+    def confirm_wb_login(self):
+        if self.wb_login_event is not None:
+            self.wb_login_event.set()
+            self.continue_login_button.pack_forget()
+
+    def wait_for_wb_login(self):
+        confirmation = threading.Event()
+        self.events.put(("login_wait", confirmation))
+        completed = confirmation.wait(timeout=180)
+        self.events.put(("login_end", None))
+        return completed
+
     def start(self):
         if self.busy:
             return
+        marketplace = self.market.get()
+        shop_name = suggest_store_name(marketplace, self.store.get())
         try:
-            store, pvz = resolved_urls(self.store.get(), self.pvz.get())
+            if marketplace == "OZON":
+                store, region = store_url(self.store.get().strip() or DEFAULT_STORE), pvz_url(
+                    self.region.get().strip() or DEFAULT_PVZ)
+            else:
+                from wb_scraper import normalize_destination, normalize_store_url
+                store = normalize_store_url(self.store.get())
+                selected = self.region.get().strip()
+                region = normalize_destination(self.destinations.get(selected, selected))
         except ValueError as exc:
-            messagebox.showerror("Неверная ссылка", str(exc))
+            messagebox.showerror("Проверьте данные", str(exc))
             return
+        google_connection = None
+        include_google = bool(self.upload_google.get())
+        if include_google:
+            try:
+                from google_sheets import load_connection
+                google_connection = load_connection()
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("Настройка Google Таблицы", str(exc))
+                return
         self.busy = True
         self.start_button.configure(state="disabled")
         self.status.set("Подготовка...")
+        self.write_log(f"Маркетплейс: {marketplace}")
         self.write_log(f"Магазин: {store}")
-        self.write_log(f"ПВЗ: {pvz}")
-        thread = threading.Thread(target=self.collect_and_upload,
-                                  args=(store, pvz, bool(self.save_excel.get())),
-                                  daemon=True)
+        self.write_log(f"Регион/ПВЗ: {region}")
+        thread = threading.Thread(
+            target=self.collect_prices,
+            args=(marketplace, store, region, bool(self.save_excel.get()),
+                  include_google, shop_name, google_connection),
+            daemon=True,
+        )
         thread.start()
 
-    def collect_and_upload(self, store, pvz, include_excel):
-        from google_sheets import check_target, load_connection, session_for, upload_catalog
-        from scraper import collect
-
+    def collect_prices(self, marketplace, store, region, include_excel, include_google, shop_name, google_connection):
         try:
-            self.events.put(("status", "Проверяем подключение к Google..."))
-            connection = load_connection()
-            http = session_for(connection)
-            try:
-                check_target(http, connection["sheet_id"])
-            finally:
-                http.close()
-
-            self.events.put(("status", "Собираем цены в Chrome..."))
-            catalog = collect(store, pvz)
-            self.events.put(("log", f"Найдено: {len(catalog.items)}; "
-                                      f"время: {catalog.elapsed_seconds} с."))
+            if marketplace == "OZON":
+                from scraper import collect
+                self.events.put(("status", "Открываем Chrome для OZON..."))
+                def report(message):
+                    self.events.put(("status", message))
+                    self.events.put(("log", "[OZON] " + message))
+                catalog = collect(store, region, progress=report)
+            else:
+                from wb_scraper import collect
+                def report_wb(message):
+                    self.events.put(("status", message))
+                    self.events.put(("log", "[WB] " + message))
+                self.events.put(("status", "Подключаем профиль Chrome для WB..."))
+                catalog = collect(
+                    store, region, progress=report_wb,
+                    wait_for_login=self.wait_for_wb_login
+                )
+            self.events.put(("log", f"Найдено товаров: {len(catalog.items)}"))
             if include_excel:
-                path = export_excel(catalog.items, catalog.complete)
+                path = export_excel(catalog.items, marketplace, shop_name)
                 self.events.put(("log", f"Excel сохранён: {path}"))
-            self.events.put(("status", "Отправляем данные в Google Таблицу..."))
-            result = upload_catalog(connection, catalog)
-            self.events.put(("log", f"Google Таблица, лист «{result['sheet']}»: "
-                                      f"записано {result['rows']} строк."))
-
-
-            self.events.put(("done", f"Готово. Выгружены цены {result['rows']} товаров."))
+            if include_google:
+                from google_sheets import upload_catalog
+                self.events.put(("status", f"Отправляем данные {marketplace} в Google Таблицу..."))
+                result = upload_catalog(google_connection, catalog, marketplace)
+                self.events.put(("log", f"Google Таблица: лист «{result['sheet']}», строк: {result['rows']}."))
+            self.events.put(("done", f"Готово. Проверено товаров: {len(catalog.items)}."))
         except Exception as exc:
             self.events.put(("error", str(exc)))
 
@@ -212,18 +381,29 @@ class PricesApp:
         try:
             while True:
                 kind, data = self.events.get_nowait()
-                if kind == "log":
+                if kind == "login_wait":
+                    self.wb_login_event = data
+                    self.continue_login_button.pack(side="left", padx=(8, 0))
+                    self.status.set("Войдите в аккаунт WB в Chrome и нажмите «Готово — продолжить»")
+                elif kind == "login_end":
+                    self.wb_login_event = None
+                    self.continue_login_button.pack_forget()
+                elif kind == "log":
                     self.write_log(data)
                 elif kind == "status":
                     self.status.set(data)
                 elif kind == "done":
                     self.busy = False
+                    self.wb_login_event = None
+                    self.continue_login_button.pack_forget()
                     self.start_button.configure(state="normal")
                     self.status.set(data)
                     self.write_log(data)
                     messagebox.showinfo("Проверка завершена", data)
                 elif kind == "error":
                     self.busy = False
+                    self.wb_login_event = None
+                    self.continue_login_button.pack_forget()
                     self.start_button.configure(state="normal")
                     self.status.set("Ошибка")
                     self.write_log("Ошибка: " + data)
@@ -241,11 +421,15 @@ class PricesApp:
 
 
 def main():
-    if "--check-build" in sys.argv:
-        import google.auth
-        import selenium
-        destination = Path(sys.argv[sys.argv.index("--check-build") + 1])
-        destination.write_text("OK", encoding="utf-8")
+    try:
+        configure_runtime()
+    except OSError as exc:
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror("Нет доступа к папке проекта",
+            "Нужны права на создание файлов и папок рядом с программой. "
+            "Проверьте доступ к общему диску.\n\n" + str(exc))
+        root.destroy()
         return
     root = tk.Tk()
     PricesApp(root)

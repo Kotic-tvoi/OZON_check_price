@@ -1,0 +1,47 @@
+name: Build Windows package
+on:
+  push:
+    branches: [codex/wb-local-prototype]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: app/requirements.txt
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r app/requirements.txt "pyinstaller>=6.11,<7"
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+      - name: Build portable folder
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean --windowed --onedir --name PriceChecker --paths app --collect-all selenium --collect-all google.auth --collect-all google.oauth2 --collect-all certifi --collect-all requests --hidden-import google.auth.transport.requests --hidden-import google.oauth2.service_account app/gui.py
+          Copy-Item README_DISTRIBUTION.txt dist/PriceChecker/README.txt
+          Compress-Archive -Path dist/PriceChecker -DestinationPath PriceChecker-Windows-x64.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PriceChecker-Windows-x64
+          path: PriceChecker-Windows-x64.zip
+          retention-days: 30
+      - name: Publish clean distribution branch
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan distribution
+          git rm -rf .
+          Get-ChildItem -LiteralPath "dist/PriceChecker" -Force | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination "." -Recurse -Force
+          }
+          git add -- PriceChecker.exe README.txt _internal
+          git commit -m "Publish clean PriceChecker portable build"
+          git push origin HEAD:distribution --force
