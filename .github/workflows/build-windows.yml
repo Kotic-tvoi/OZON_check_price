@@ -4,7 +4,7 @@ on:
     branches: [codex/wb-local-prototype]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: windows-latest
@@ -26,10 +26,22 @@ jobs:
         run: |
           pyinstaller --noconfirm --clean --windowed --onedir --name PriceChecker --paths app --collect-all selenium --collect-all google.auth --collect-all google.oauth2 --collect-all certifi --collect-all requests --hidden-import google.auth.transport.requests --hidden-import google.oauth2.service_account app/gui.py
           Copy-Item README_DISTRIBUTION.txt dist/PriceChecker/README.txt
-          Copy-Item config.local.example.json dist/PriceChecker/config.local.example.json
           Compress-Archive -Path dist/PriceChecker -DestinationPath PriceChecker-Windows-x64.zip -Force
       - uses: actions/upload-artifact@v4
         with:
           name: PriceChecker-Windows-x64
           path: PriceChecker-Windows-x64.zip
           retention-days: 30
+      - name: Publish clean distribution branch
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan distribution
+          git rm -rf .
+          Get-ChildItem -LiteralPath "dist/PriceChecker" -Force | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination "." -Recurse -Force
+          }
+          git add -- PriceChecker.exe README.txt _internal
+          git commit -m "Publish clean PriceChecker portable build"
+          git push origin HEAD:distribution --force
