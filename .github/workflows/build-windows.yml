@@ -27,7 +27,6 @@ jobs:
           pyinstaller --noconfirm --clean --windowed --onedir --name PriceChecker --paths app --collect-all selenium --collect-all google.auth --collect-all google.oauth2 --collect-all certifi --collect-all requests --hidden-import google.auth.transport.requests --hidden-import google.oauth2.service_account app/gui.py
           Copy-Item README_DISTRIBUTION.txt dist/PriceChecker/README.txt
           Copy-Item config.local.example.json dist/PriceChecker/config.local.example.json
-          Copy-Item ЗАПУСК.bat dist/PriceChecker/ЗАПУСК.bat
           Compress-Archive -Path dist/PriceChecker -DestinationPath PriceChecker-Windows-x64.zip -Force
       - uses: actions/upload-artifact@v4
         with:
